@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# supalive - keep Supabase projects awake, backed up and in step with their migrations.
+# Commands only read from your projects, unless the help below says they change something.
+# shellcheck disable=SC1090,SC2012,SC2329  # the token file, and cmd_* called by name
+set -euo pipefail
+umask 077
+CONF=${SUPALIVE_CONFIG:-$HOME/.config/supalive}
+BACKUPS=${SUPALIVE_BACKUPS:-$HOME/supabase-backups}
+CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/supalive
+ENV_FILE=$CONF/env            # SUPABASE_ACCESS_TOKEN
+PROJECTS_FILE=$CONF/projects.json # projects to keep awake: name, url, public key
+REPOS_FILE=$CONF/repos.json   # project ref -> folder that contains supabase/
+API=https://api.supabase.com
+SELF=${BASH_SOURCE[0]}; while [ -L "$SELF" ]; do l=$(readlink "$SELF"); case $l in /*) SELF=$l;; *) SELF=$(dirname "$SELF")/$l;; esac; done
+ROOT=$(cd "$(dirname "$SELF")/.." && pwd)
+
+usage() { cat <<'U'
+Start here
+  supalive login                  save your Supabase access token on this computer
+  supalive list                   all your projects and whether they are paused
+
+Keep projects awake
+  supalive add <project>          install the ping function (asks first), add it to your list
+  supalive remove <project>       take it off your list (the project itself is not changed)
+  supalive ping                   ping every project on your list now
+  supalive deploy github <owner/repo>   send your list to your copy of the repo
+  supalive deploy cloudflare      run the pings from a Cloudflare Worker too
+
+Look after projects
+  supalive status <project>       health, size, tables without RLS, migrations
+  supalive backup <project>|--all schema and data to ~/supabase-backups
+  supalive sql <project> "SQL"    read-only query (or -f file.sql)
+  supalive sql <project> --write "SQL"   change data: backs up first, asks for the name
+  supalive restore <project>      wake a paused project, asks first
+
+Migrations
+  supalive link <project> <dir>   remember which folder holds the project's supabase/
+  supalive test <project>         do the migrations rebuild the live schema? (local Docker)
+  supalive migrate <project>      show pending migrations, back up, ask, apply
+
+<project> is a name (any case) or a project ref.
+U
+}
+die() { echo "supalive: $*" >&2; exit 1; }
+need() { local c; for c in "$@"; do command -v "$c" >/dev/null || die "this command needs '$c', please install it"; done; }
+has_token() { [ -f "$ENV_FILE" ] || die "no access token yet, run: supalive login"; }
+
+# The token is only loaded inside these two helpers.
+api() { # METHOD PATH [JSON]
+  has_token
+  ( . "$ENV_FILE"
+    local args=(-sS -m 90 -X "$1" -K - --fail-with-body)
+    [ $# -ge 3 ] && args+=(-H 'Content-Type: application/json' --data-raw "$3")
+    printf 'header = "Authorization: Bearer %s"\n' "$SUPABASE_ACCESS_TOKEN" | curl "${args[@]}" "$API$2" )
+}
+cli() { has_token; ( set -a; . "$ENV_FILE"; set +a; exec supabase --agent no "$@" ); }
+
+ro() { api POST "/v1/projects/$1/database/query/read-only" "$(jq -n --arg q "$2" '{query:$q}')"; }
+
+repo_dir() { # folder that contains supabase/ for the picked project
+  local d=""; [ -f "$REPOS_FILE" ] && d=$(jq -r --arg r "$REF" '.[$r] // empty' "$REPOS_FILE")
+  [ -n "$d" ] || die "which folder holds $NAME's migrations? Run: supalive link $NAME <dir>"
+  [ -d "$d/supabase/migrations" ] || die "no supabase/migrations in $d"
+  echo "$d"
+}
+save() { # FILE, new content on stdin; replaced in one step, readable by you only
+  mkdir -p "$CONF"; chmod 700 "$CONF"; cat > "$1.new"
+  [ -s "$1.new" ] || { rm -f "$1.new"; die "could not write $1, the old one is unchanged"; }
+  mv "$1.new" "$1"
+}
+yes_no() { [ -t 0 ] || die "this needs a person at a terminal"; local a; read -rp "$1 [y/N] " a; case $a in y|Y|yes) ;; *) die "cancelled, nothing changed";; esac; }
+
+safe_name() { SAVE_DIR="$BACKUPS/$(printf %s "$NAME" | tr -c 'A-Za-z0-9._-' _)-$REF"; }
+pick() { # sets NAME REF STATUS SAVE_DIR
+  [ -n "${1:-}" ] || die "which project? See: supalive list"
+  local m; m=$(api GET /v1/projects | jq -r --arg p "$1" '.[]|select((.name|ascii_downcase)==($p|ascii_downcase) or .ref==$p)|[.name,.ref,.status]|@tsv')
+  [ -n "$m" ] || die "no project called '$1' See: supalive list"
+  [ "$(wc -l <<<"$m")" = 1 ] || die "'$1' matches more than one project, use the ref"
+  IFS=$'\t' read -r NAME REF STATUS <<<"$m"
+  safe_name
+  echo "== Project: $NAME   ref: $REF   status: $STATUS" >&2
+}
+need_active() { [ "$STATUS" = ACTIVE_HEALTHY ] || die "$NAME is $STATUS, not active"; }
+confirm() { # type the project name; never works unattended
+  [ -t 0 ] || die "this changes $NAME, so it needs a person at a terminal"
+  local a; read -rp "$1 Type the project name to continue: " a
+  [ "$a" = "$NAME" ] || die "cancelled, nothing changed"
+}
+
+cmd_list() {
+  { printf 'NAME\tREF\tSTATUS\tREGION\tPOSTGRES\n'; api GET /v1/projects | jq -r 'sort_by(.name)[]|[.name,.ref,.status,.region,.database.version]|@tsv'; } | column -t -s $'\t'
+}
+cmd_status() {
+  pick "$1"; need_active
+  api GET "/v1/projects/$REF/health?services=db&services=rest&services=auth" | jq -r '.[]|"\(.name): \(.status)"'
+  ro "$REF" "select round(pg_database_size(current_database())/1048576.0,1) db_mb, (select count(*) from auth.users) users, (select count(*) from storage.objects) files, (select count(*) from pg_tables where schemaname='public') tables, (select count(*) from pg_tables where schemaname='public' and not rowsecurity) tables_without_rls" | jq -r '.[0]|to_entries[]|"\(.key): \(.value)"'
+  echo "remote migrations: $(api GET "/v1/projects/$REF/database/migrations" | jq -r 'if length==0 then "none" else map(.version)|join(", ") end')"
+  echo "last backup: $(ls -1d "$SAVE_DIR"/*/ 2>/dev/null | tail -1 || true)"
+}
+
+MANAGED_SQL="select string_agg(d, E'\n' order by k, d) as sql from (
+ select 1 k, format('-- trigger on %s', t.tgrelid::regclass)||E'\n'||pg_get_triggerdef(t.oid)||';' d
+   from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace
+   join pg_proc p on p.oid=t.tgfoid join pg_namespace pn on pn.oid=p.pronamespace
+   where not t.tgisinternal and n.nspname in ('auth','storage','realtime') and pn.nspname not in ('auth','storage','realtime')
+ union all
+ select 2, format('create policy %I on %I.%I as %s for %s to %s%s%s;', policyname, schemaname, tablename, permissive, cmd,
+   (select string_agg(case when r='public' then 'public' else quote_ident(r) end, ', ') from unnest(roles) r),
+   case when qual is not null then ' using ('||qual||')' else '' end,
+   case when with_check is not null then ' with check ('||with_check||')' else '' end)
+   from pg_policies where schemaname in ('auth','storage','realtime')) x"
+
+backup_one() { # uses NAME REF
+  local final tmp; final="$SAVE_DIR/$(date +%Y%m%d-%H%M%S)"; tmp="$final.partial"
+  mkdir -p "$tmp"; chmod 700 "$BACKUPS" "$SAVE_DIR" "$tmp"
+  local w; w=$(mktemp -d)
+  dump() { cli --workdir "$w" db dump --remote="$REF" "$@" >>"$tmp/dump.log" 2>&1 || { rm -rf "$w"; die "$NAME: dump failed, see $tmp/dump.log"; }; }
+  dump --role-only -f "$tmp/roles.sql"
+  dump -f "$tmp/schema.sql"
+  dump --data-only --use-copy -x storage.buckets_vectors -x storage.vector_indexes -f "$tmp/data.sql"
+  if [ "$(ro "$REF" "select to_regclass('supabase_migrations.schema_migrations') is not null as y" | jq -r '.[0].y')" = true ]; then
+    dump --schema supabase_migrations -f "$tmp/history_schema.sql"
+    dump --data-only --use-copy --schema supabase_migrations -f "$tmp/history_data.sql"
+  fi
+  rm -rf "$w"
+  { echo "set search_path = public, extensions;"; ro "$REF" "$MANAGED_SQL" | jq -r '.[0].sql // "-- none"'; } > "$tmp/managed.sql"
+  ro "$REF" "select bucket_id, name, (metadata->>'size')::bigint as size from storage.objects order by 1,2" > "$tmp/storage-files.json"
+  api GET "/v1/projects/$REF/functions" | jq '[.[]|{slug,version,verify_jwt}]' > "$tmp/functions.json"
+  # scheduled jobs (pg_cron) are not part of a normal dump
+  if [ "$(ro "$REF" "select to_regclass('cron.job') is not null as y" | jq -r '.[0].y')" = true ]; then
+    ro "$REF" "select string_agg(format('select cron.schedule(%L, %L, %L);', coalesce(jobname,'job-'||jobid), schedule, command), E'\n' order by jobid) as sql from cron.job" | jq -r '.[0].sql // "-- none"' > "$tmp/cron.sql"
+  fi
+  local vault; vault=$(ro "$REF" "select count(*) as n from vault.secrets" | jq -r '.[0].n')
+  # exact row counts per table, for checking restores
+  ro "$REF" "select table_schema||'.'||table_name as t, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', table_schema, table_name), false, true, '')))[1]::text::bigint as n from information_schema.tables where table_type='BASE TABLE' and (table_schema not in ('pg_catalog','information_schema','auth','storage','realtime','vault','extensions','supabase_migrations','graphql','graphql_public','net','cron','supabase_functions','pgbouncer') or (table_schema,table_name) in (('auth','users'),('auth','identities'),('storage','buckets'),('storage','objects'))) order by 1" > "$tmp/row-counts.json"
+  grep -q 'CREATE TABLE' "$tmp/schema.sql" || die "$NAME: schema.sql has no tables, backup not trusted ($tmp)"
+  jq -n --arg n "$NAME" --arg r "$REF" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{project:$n,ref:$r,taken:$d}' > "$tmp/info.json"
+  ( cd "$tmp" && if command -v sha256sum >/dev/null; then sha256sum -- *.sql *.json; else shasum -a 256 -- *.sql *.json; fi > SHA256SUMS )
+  mv "$tmp" "$final"
+  echo "$NAME: saved $(du -sh "$final" | cut -f1) to $final"
+  echo "  not included: $(jq 'length' "$final/storage-files.json") storage files, $(jq 'length' "$final/functions.json") edge functions, auth settings, API keys, $vault Vault secrets"
+}
+cmd_backup() {
+  need supabase docker
+  if [ "${1:-}" = --all ]; then
+    local list n r s bad=0; list=$(api GET /v1/projects | jq -r '.[]|[.name,.ref,.status]|@tsv')
+    while IFS=$'\t' read -r n r s <&3; do
+      echo "== Project: $n   ref: $r   status: $s"
+      if [ "$s" != ACTIVE_HEALTHY ]; then echo "SKIPPED: $n is $s"; bad=1; continue; fi
+      ( NAME=$n REF=$r; safe_name; backup_one ) </dev/null || bad=1
+    done 3<<<"$list"
+    return "$bad"
+  fi
+  pick "${1:-}"; need_active; backup_one
+}
+
+cmd_sql() {
+  pick "${1:-}"; shift; need_active
+  local write=0 q=""
+  while [ $# -gt 0 ]; do case "$1" in --write) write=1;; -f) shift; q=$(cat -- "$1");; *) q=$1;; esac; shift; done
+  [ -n "$q" ] || die 'no SQL given'
+  if [ "$write" = 0 ]; then ro "$REF" "$q" | jq -r 'if type=="array" and length>0 then (.[0]|keys_unsorted) as $k|($k|@tsv),(.[]|[.[$k[]]|if type=="object" or type=="array" then tojson else . end]|@tsv) else tojson end' | column -t -s $'\t'; return; fi
+  echo "--- SQL that will CHANGE $NAME:"; echo "$q"; echo "---"
+  need supabase docker
+  confirm "This changes live data. Schema changes belong in a migration."
+  backup_one
+  local w; w=$(mktemp -d); cli --workdir "$w" db query --remote="$REF" --yes "$q"; rm -rf "$w"
+}
+
+cmd_test() { # local Docker only; reads the live schema, changes nothing there
+  pick "${1:-}"; need_active
+  need supabase docker
+  (exec 3<>/dev/tcp/127.0.0.1/54322) 2>/dev/null && die "port 54322 is in use, probably by another local Supabase stack. Stop that one first"
+  local d t; d=$(repo_dir); t=$CACHE/supalive-test; rm -rf "$t"; mkdir -p "$t"
+  supabase --agent no --workdir "$t" init --yes >/dev/null 2>&1; mkdir -p "$t/supabase/migrations"
+  cp "$d"/supabase/migrations/*.sql "$t/supabase/migrations/"
+  TEST_DIR=$t; trap 'supabase --agent no --workdir "$TEST_DIR" stop --no-backup >/dev/null 2>&1 || true' EXIT
+  echo "replaying $(find "$t/supabase/migrations" -name "*.sql" | wc -l | tr -d " ") migrations from $d in local Docker..."
+  supabase --agent no --workdir "$t" db start >"$t/log" 2>&1 || { grep -iE 'error|statement' "$t/log" | cut -c1-300 | head -5 >&2; die "the migrations do not replay on an empty database (log: $t/log)"; }
+  supabase --agent no --workdir "$t" db dump -f "$t/local.sql" >/dev/null 2>&1
+  cli --workdir "$t" db dump --remote="$REF" -f "$t/live.sql" >/dev/null 2>&1
+  docker exec supabase_db_supalive-test psql -U postgres -XtAc "$MANAGED_SQL" | sed '/^$/d' > "$t/local.managed"
+  ro "$REF" "$MANAGED_SQL" | jq -r '.[0].sql // empty' > "$t/live.managed"
+  [ "$(grep -c '^CREATE TABLE' "$t/live.sql")" -gt 0 ] || die "could not read the live schema"
+  norm() { cat "$1" "$2" | grep -vE '^\\(un)?restrict |SESSION AUTHORIZATION|^(--|$)' | sort; }
+  if diff <(norm "$t/live.sql" "$t/live.managed") <(norm "$t/local.sql" "$t/local.managed") > "$t/diff"; then echo "MATCH: the repo's migrations give exactly the live schema"
+  else echo "DIFFERENT ('<' is live now, '>' is what the repo would give):"; head -60 "$t/diff"; echo "full diff: $t/diff"; return 3; fi
+}
+
+cmd_migrate() {
+  need supabase docker
+  pick "${1:-}"; need_active
+  local d; d=$(repo_dir)
+  echo "repo: $d"
+  # work on a copy, so the CLI leaves no temp files in the repo
+  local w; w=$(mktemp -d); cp -R "$d/supabase" "$w/"; d=$w
+  cli --workdir "$d" migration list --remote="$REF"
+  # an older local file missing from the remote history would re-run old SQL: that needs a baseline, not a push
+  local remote last old=""; remote=$(api GET "/v1/projects/$REF/database/migrations" | jq -r '.[].version'); last=$(sort <<<"$remote" | tail -1)
+  [ -n "$last" ] || die "$NAME has no migration history yet, so every old file would run again. It needs a baseline first"
+  local f v; for f in "$d"/supabase/migrations/*.sql; do v=$(basename "$f"); v=${v%%_*}
+    grep -qxF "$v" <<<"$remote" || grep -qxF "$(basename "$f" .sql)" <<<"$remote" || { [[ "$v" < "$last" ]] && old+=" $(basename "$f")"; }; done
+  [ -z "$old" ] || die "$NAME needs a baseline first. Old files not in its history:$old"
+  local plan; plan=$(cli --workdir "$d" db push --remote="$REF" --dry-run 2>&1) || { echo "$plan" >&2; die "the dry run failed, nothing changed"; }
+  echo "$plan"
+  case $plan in *"up to date"*) echo "Nothing to apply."; return;; esac
+  confirm "Apply the migrations above to $NAME ($REF)?"
+  backup_one
+  cli --workdir "$d" db push --remote="$REF" --yes
+  cli --workdir "$d" migration list --remote="$REF"
+}
+
+cmd_restore() {
+  pick "${1:-}"; [ "$STATUS" = INACTIVE ] || die "$NAME is $STATUS, only paused projects can be restored"
+  confirm "Wake up $NAME?"
+  api POST "/v1/projects/$REF/restore" '{}' >/dev/null
+  echo "Asked Supabase to restore $NAME. Waiting (up to 10 minutes)..."
+  for _ in $(seq 1 40); do sleep 15; s=$(api GET "/v1/projects/$REF" | jq -r .status); echo "  $s"; [ "$s" = ACTIVE_HEALTHY ] && { echo "$NAME is up. Now run: supalive backup $NAME"; return; }; done
+  die "$NAME is not up yet, check: supalive list"
+}
+
+cmd_login() {
+  [ -t 0 ] || die "login needs a person at a terminal"
+  echo "Create a token at https://supabase.com/dashboard/account/tokens"
+  echo "It can manage your projects, so treat it like a password. It is saved only in $ENV_FILE"
+  echo "Limit it to the projects you want supalive to manage, if you can."
+  local t; read -rsp "Paste the token (it stays hidden): " t; echo
+  [[ "$t" =~ ^sbp_[A-Za-z0-9_]+$ ]] || die "that does not look like a Supabase access token (sbp_...)"
+  local final=$ENV_FILE n; ENV_FILE=$CONF/env.try # an old token stays until the new one works
+  printf 'SUPABASE_ACCESS_TOKEN=%s\n' "$t" | save "$ENV_FILE"
+  n=$(api GET /v1/projects | jq length) || { rm -f "$ENV_FILE"; die "Supabase did not accept the token, nothing was saved"; }
+  mv "$ENV_FILE" "$final"
+  echo "Logged in. $n projects found. Next: supalive list"
+}
+
+public_key() { # publishable key, or the old anon key; secret keys are never selected
+  api GET "/v1/projects/$REF/api-keys" | jq -r '[(.[]|select(.type=="publishable")), (.[]|select(.name=="anon" and .type!="secret"))][0].api_key // empty'
+}
+cmd_add() {
+  need node; pick "${1:-}"; need_active
+  local key; key=$(public_key); [ -n "$key" ] || die "$NAME has no publishable or anon key"
+  if [ "$(ro "$REF" "select to_regprocedure('public.keepalive_ping()') is not null as y" | jq -r '.[0].y')" = true ]; then
+    echo "keepalive_ping() is already installed in $NAME"
+  else
+    cat "$ROOT/sql/keepalive_ping.sql"; echo
+    yes_no "Run the SQL above on $NAME? It adds one tiny table and one function."
+    api POST "/v1/projects/$REF/database/query" "$(jq -n --rawfile q "$ROOT/sql/keepalive_ping.sql" '{query:$q}')" >/dev/null
+    echo "Installed. If $NAME has a repo with migrations, add sql/keepalive_ping.sql there too."
+  fi
+  local entry; entry=$(jq -n --arg n "$NAME" --arg u "https://$REF.supabase.co" --arg k "$key" '[{name:$n,url:$u,key:$k}]')
+  PROJECTS=$entry node "$ROOT/scripts/check.mjs" || die "$NAME did not answer, so it was not added to your list"
+  local old='[]'; [ -f "$PROJECTS_FILE" ] && old=$(cat "$PROJECTS_FILE")
+  jq -n --argjson o "$old" --argjson e "$entry" '($o|map(select(.url!=$e[0].url)))+$e' | save "$PROJECTS_FILE"
+  echo "$NAME is on your list ($(jq length "$PROJECTS_FILE") in total). Send it out with: supalive deploy github <owner/repo>"
+}
+have_list() { [ -f "$PROJECTS_FILE" ] && [ "$(jq length "$PROJECTS_FILE")" -gt 0 ] || die "your list is empty, run: supalive add <project>"; }
+cmd_remove() {
+  have_list; pick "${1:-}"
+  jq --arg u "https://$REF.supabase.co" 'map(select(.url!=$u))' "$PROJECTS_FILE" | save "$PROJECTS_FILE"
+  echo "$NAME is off your list. Run 'supalive deploy' again to update GitHub or Cloudflare."
+  echo "To delete the function from the project too, run sql/uninstall.sql there."
+}
+cmd_ping() { need node; have_list; PROJECTS=$(cat "$PROJECTS_FILE") node "$ROOT/scripts/check.mjs"; }
+cmd_deploy() {
+  have_list
+  case "${1:-}" in
+    github) need gh; [ -n "${2:-}" ] || die "which repo? supalive deploy github <owner/repo>"
+      [ "$(gh repo view "$2" --json visibility -q .visibility)" = PRIVATE ] || echo "Note: $2 is not private, so anyone can read your project names in its Actions logs."
+      yes_no "Replace the PROJECTS secret of $2 with your list of $(jq length "$PROJECTS_FILE") projects?"
+      gh secret set PROJECTS --repo "$2" < "$PROJECTS_FILE"
+      echo "Done. Test it now: gh workflow run keepalive.yml --repo $2";;
+    cloudflare) need npx; yes_no "Deploy the Worker 'supalive' to your Cloudflare account with $(jq length "$PROJECTS_FILE") projects?"
+      ( cd "$ROOT/worker" && npx --yes wrangler@4 deploy && npx --yes wrangler@4 secret put PROJECTS < "$PROJECTS_FILE" )
+      echo "Done. It runs every 6 hours. Using GitHub too? Set its repository variable USE_WORKER to true.";;
+    *) die "deploy where? supalive deploy github <owner/repo>, or: supalive deploy cloudflare";;
+  esac
+}
+cmd_link() {
+  pick "${1:-}"; local d; d=$(cd "${2:-.}" 2>/dev/null && pwd) || die "no folder '${2:-}'"
+  [ -d "$d/supabase" ] || die "$d has no supabase/ folder"
+  local old='{}'; [ -f "$REPOS_FILE" ] && old=$(cat "$REPOS_FILE")
+  jq -n --argjson o "$old" --arg r "$REF" --arg d "$d" '$o+{($r):$d}' | save "$REPOS_FILE"
+  echo "$NAME uses $d"
+}
+
+main() { # one function, so editing this file cannot break a running command
+local c=${1:-}; [ $# -gt 0 ] && shift
+case "$c" in
+  ""|-h|--help|help) usage;;
+  login|list|add|remove|ping|deploy|status|backup|sql|restore|link|test|migrate) need curl jq; "cmd_$c" "$@";;
+  *) usage >&2; exit 1;;
+esac
+}
+main "$@"; exit $?

@@ -1,0 +1,9 @@
+{
+  "name": "supalive",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "observability": { "enabled": true },
+  // Every 6 hours, UTC. PROJECTS is a secret: [{"name","url","key"}] with public keys only.
+  "triggers": { "crons": ["23 */6 * * *"] }
+}

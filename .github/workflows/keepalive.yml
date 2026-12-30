@@ -1,0 +1,41 @@
+name: Keepalive
+
+# Pings your projects 4 times a day. A failed run makes GitHub email you.
+# If you also use the Cloudflare Worker, set the repository variable USE_WORKER to true:
+# then this runs once a day and checks that the Worker is still doing its job.
+on:
+  schedule:
+    - cron: "41 7 * * *"
+    - cron: "41 1,13,19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write # only for the "Stay enabled" step
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    # The original repo has no projects of its own, so it skips this.
+    if: >-
+      github.repository != 'JoanathanPS/supalive' &&
+      (vars.USE_WORKER != 'true' || github.event.schedule != '41 1,13,19 * * *')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Stay enabled (GitHub can switch off schedules in quiet repos)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/keepalive.yml/enable"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Ping every project
+        env:
+          PROJECTS: ${{ secrets.PROJECTS }}
+          USE_WORKER: ${{ vars.USE_WORKER }}
+        run: node scripts/check.mjs

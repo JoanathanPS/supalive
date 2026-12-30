@@ -1,0 +1,10 @@
+{
+  "name": "supalive",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Keep free Supabase projects awake, backed up and in step with their migrations",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}
