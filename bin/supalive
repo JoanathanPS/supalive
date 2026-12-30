@@ -20,7 +20,7 @@ Start here
   supalive list                   all your projects and whether they are paused
 
 Keep projects awake
-  supalive add <project>          install the ping function (asks first), add it to your list
+  supalive add <project>          install the ping functions (asks first), add it to your list
   supalive remove <project>       take it off your list (the project itself is not changed)
   supalive ping                   ping every project on your list now
   supalive deploy github <owner/repo>   send your list to your copy of the repo
@@ -239,11 +239,11 @@ public_key() { # publishable key, or the old anon key; secret keys are never sel
 cmd_add() {
   need node; pick "${1:-}"; need_active
   local key; key=$(public_key); [ -n "$key" ] || die "$NAME has no publishable or anon key"
-  if [ "$(ro "$REF" "select to_regprocedure('public.keepalive_ping()') is not null as y" | jq -r '.[0].y')" = true ]; then
-    echo "keepalive_ping() is already installed in $NAME"
+  if [ "$(ro "$REF" "select to_regprocedure('public.keepalive_ping()') is not null and to_regprocedure('public.keepalive_status()') is not null as y" | jq -r '.[0].y')" = true ]; then
+    echo "The ping functions are already installed in $NAME"
   else
     cat "$ROOT/sql/keepalive_ping.sql"; echo
-    yes_no "Run the SQL above on $NAME? It adds one tiny table and one function."
+    yes_no "Run the SQL above on $NAME? It adds one tiny table and two small functions."
     api POST "/v1/projects/$REF/database/query" "$(jq -n --rawfile q "$ROOT/sql/keepalive_ping.sql" '{query:$q}')" >/dev/null
     echo "Installed. If $NAME has a repo with migrations, add sql/keepalive_ping.sql there too."
   fi

@@ -1,4 +1,5 @@
--- Keepalive: one tiny write, callable with the public key, and nothing else.
+-- Keepalive: one tiny write and one tiny read, callable with the public key, and nothing else.
+-- Safe to run again, for example to update an older copy.
 create schema if not exists keepalive;
 revoke all on schema keepalive from public, anon, authenticated;
 
@@ -31,5 +32,19 @@ $$;
 revoke all on function public.keepalive_ping() from public, anon, authenticated;
 grant execute on function public.keepalive_ping() to anon;
 
--- Make the Data API see the new function straight away.
+-- Read-only: when the last write happened. The Chrome extension uses this, so looking never counts as a ping.
+create or replace function public.keepalive_status()
+returns json
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select json_build_object('last', (select beat_at from keepalive.beat where id), 'now', now());
+$$;
+
+revoke all on function public.keepalive_status() from public, anon, authenticated;
+grant execute on function public.keepalive_status() to anon;
+
+-- Make the Data API see the new functions straight away.
 notify pgrst, 'reload schema';

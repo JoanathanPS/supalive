@@ -33,10 +33,11 @@ If `migrate` says a project needs a baseline, its repo and live history disagree
 
 ## Security checks
 - Supabase's own scan: `supabase db advisors`, or the Security Advisor in the dashboard.
-- `keepalive_ping` being callable by `anon` is expected.
+- `keepalive_ping` and `keepalive_status` being callable by `anon` is expected.
 - Revoking from `anon` alone does nothing if `PUBLIC` still has the right. Check with `has_function_privilege('anon', ...)`.
 
 ## Keeping projects awake
 - `supalive add <project>`, then `supalive deploy github <owner/repo>` or `supalive deploy cloudflare`. Deploying replaces the whole list there.
 - Only publishable or anon keys belong in the list, never a secret or service_role key.
+- The Chrome extension in `extension/` only shows status, through `keepalive_status()`. Never make it ping.
 - No ping is guaranteed to prevent a pause. Only a paid plan is.
