@@ -7,7 +7,7 @@ Supabase [pauses free projects](https://supabase.com/docs/guides/platform/free-p
 - **Free.** Runs on GitHub Actions, and on a Cloudflare Worker too if you want a second one.
 - **Safe.** Uses only your public key. With it, the pings can only update one timestamp.
 - **Many projects.** One list, one place.
-- **Easy to check.** A small Chrome extension shows when each project was last pinged.
+- **Easy to check.** A small Chrome extension guides the setup and shows which projects are awake.
 - **More than pings.** An optional command backs up projects, wakes paused ones, and checks your migrations against the live database.
 
 > Supabase says a few database requests a day are *typically* enough. Nobody can promise it. Only a paid plan is never paused.
@@ -67,19 +67,19 @@ Needs `curl`, `jq` and `node` 20+. Deploying to GitHub needs [`gh`](https://cli.
 
 **Backups don't include** uploaded storage files, auth settings, API keys, Vault secrets or edge function code. They hold your users' data, so keep them private.
 
-## See it all in Chrome (optional)
+## See who's awake, in Chrome (optional)
 
-<img src="extension/screenshot.png" width="340" alt="The popup says 1 project is missing its pings, and lists three projects with the time of their last ping">
+<img src="store/popup.png" width="370" alt="The popup says Everyone's awake, above four projects with smiling faces and the time of their last ping">
 
-The extension only looks. GitHub does the pinging, so your projects stay awake with Chrome closed. The blocks show how many of the 7 days are left if the pings stopped.
+The extension shows which projects are awake, and its setup page walks you through everything in "Set it up in your browser" above: it opens the right pages, copies what you need to paste, and checks that each project works. GitHub still does the pinging, so your projects stay awake with Chrome closed.
 
 1. Download this repo (**Code → Download ZIP**) and unzip it.
 2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the `extension` folder.
-3. Click the supalive icon, then **Add projects**.
+3. The setup page opens. Follow its three steps.
 
-It uses public keys, refuses secret ones, and keeps your list in your browser. It can't read any website you visit.
+It uses publishable keys, refuses secret ones, and keeps your list in your browser. It can't read the websites you visit. See the [privacy policy](PRIVACY.md).
 
-If a project says "Run the latest ping SQL", run [`keepalive_ping.sql`](sql/keepalive_ping.sql) there again. It's safe to repeat.
+If a project says "needs the setup SQL" but its pings work, it has an older version. Run [`keepalive_ping.sql`](sql/keepalive_ping.sql) there again. It's safe to repeat.
 
 ## Add the Cloudflare Worker (optional)
 
@@ -117,6 +117,6 @@ To remove it, run [`uninstall.sql`](sql/uninstall.sql).
 
 ## Contributing
 
-Issues and pull requests are welcome. Run `npm test` first. The tests use a fake Supabase, so they need no account.
+Issues and pull requests are welcome. Run `npm test` first. If you change `sql/keepalive_ping.sql`, copy it to `extension/` too. The tests use a fake Supabase, so they need no account.
 
-MIT licensed. Not affiliated with Supabase.
+MIT licensed. The extension's font, Bricolage Grotesque, is under the [SIL Open Font License](extension/font/LICENSE). Not affiliated with Supabase.

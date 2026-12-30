@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Set up supalive</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="icons/32.png">
+<body class="setup">
+  <header id="sky" class="sky" data-sky="day"><div>
+    <h1>Keep your projects awake</h1>
+    <p>Free Supabase projects fall asleep after a quiet week. Your own GitHub repo can ping them, for free.</p>
+  </div></header>
+  <main>
+    <section id="github" class="step">
+      <span class="n">1</span><h2>Make your GitHub copy</h2><span></span>
+      <div class="body">
+        <p class="quiet">This repo does the pinging, 4 times a day. Keep it private, so nobody sees your project names.</p>
+        <a id="make" class="button main" target="_blank" rel="noreferrer">Create my repo on GitHub</a>
+        <form id="repo-form">
+          <label>Then paste its address
+            <span class="inline"><input name="repo" required autocomplete="off" spellcheck="false" placeholder="https://github.com/you/my-supalive"><button>Save</button></span></label>
+        </form>
+        <p id="repo-say" class="say" role="status"></p>
+      </div>
+    </section>
+
+    <section id="projects" class="step">
+      <span class="n">2</span><h2>Add your projects</h2><span></span>
+      <div class="body">
+        <ul id="list"></ul>
+        <p id="project-say" class="say" role="status"></p>
+        <form id="project-form">
+          <label><span class="label">Project link <a href="https://supabase.com/dashboard/projects" target="_blank" rel="noreferrer">Open Supabase</a></span>
+            <input name="url" required autocomplete="off" spellcheck="false" placeholder="Copy the address of your project's page"></label>
+          <label><span class="label">Publishable key <a id="get-key" target="_blank" rel="noreferrer">Get the key</a></span>
+            <input name="key" required autocomplete="off" spellcheck="false" placeholder="sb_publishable_..."></label>
+          <label>Name <input name="name" required autocomplete="off" placeholder="my-app"></label>
+          <button class="main">Add project</button>
+        </form>
+        <details>
+          <summary>Already have a list?</summary>
+          <form id="list-form">
+            <label>Paste it here. It is the text of your PROJECTS secret, or ~/.config/supalive/projects.json
+              <textarea name="list" required spellcheck="false" placeholder='[{ "name": "my-app", "url": "https://...", "key": "sb_publishable_..." }]'></textarea></label>
+            <button>Add these projects</button>
+          </form>
+        </details>
+      </div>
+    </section>
+
+    <section id="send" class="step">
+      <span class="n">3</span><h2>Send the list to GitHub</h2><span></span>
+      <div class="body">
+        <p id="send-text" class="quiet"></p>
+        <div class="buttons" id="send-buttons">
+          <button id="copy-list" class="main" type="button">Copy my list and open GitHub</button>
+          <button id="saved" type="button">I've saved it there</button>
+        </div>
+        <a id="run" class="button main" target="_blank" rel="noreferrer" hidden>Start the first ping</a>
+        <p id="send-say" class="say" role="status"></p>
+      </div>
+    </section>
+    <footer>Your projects and keys stay in this browser. The extension only looks at your projects, it never changes them. Not affiliated with Supabase or GitHub.</footer>
+  </main>
+  <script type="module" src="setup.js"></script>
+</body>
+</html>

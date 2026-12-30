@@ -1,17 +1,21 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>supalive status</title>
+<title>supalive</title>
 <link rel="stylesheet" href="style.css">
 <body class="popup">
-  <header id="header" role="status">
-    <h1 id="verdict">Checking…</h1>
-    <p id="detail" class="quiet"></p>
+  <header id="sky" class="sky" data-sky="wait">
+    <div role="status">
+      <h1 id="verdict">Looking…</h1>
+      <p id="detail"></p>
+    </div>
   </header>
-  <ul id="rows" class="rows"></ul>
+  <div id="note" class="note" hidden><span></span><button type="button"></button></div>
+  <ul id="rows"></ul>
   <footer>
-    <button id="refresh" type="button">Check again</button>
-    <button id="edit" type="button">Edit projects</button>
+    <button id="add" type="button">Add project</button>
+    <a id="runs" class="button" target="_blank" rel="noreferrer" hidden>GitHub pings</a>
+    <button id="again" class="plain" type="button">Look again</button>
   </footer>
   <script type="module" src="popup.js"></script>
 </body>

@@ -5,3 +5,4 @@ node_modules/
 projects.json
 *.dump
 backups/
+dist/
