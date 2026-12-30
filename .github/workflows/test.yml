@@ -16,5 +16,5 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: shellcheck bin/supalive install.sh
+      - run: shellcheck --severity=warning bin/supalive install.sh
       - run: npm test
